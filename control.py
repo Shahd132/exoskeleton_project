@@ -1,15 +1,4 @@
-"""
-control.py  -  Section 3.8 Control Techniques
-Lower-Limb Walking Exoskeleton (AI 441, Fall 2026)
-
-Simplified simulation of the hip and knee joints of both legs (sagittal plane).
-  1. Closed-loop cascade control: position PID (outer) + torque/current loop (inner)
-  2. Comparison P / PD / PID / PID + gravity feed-forward
-  3. Assist-as-needed (AAN) control with a "virtual tunnel" around the reference
-Reference trajectories follow the walking data of Section 3.7 (2 s stride time).
-
-Run:  python control.py            -> prints summary, saves figures + control_results.csv
-"""
+import os
 import sys
 import numpy as np
 import matplotlib
@@ -17,7 +6,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "."
+OUT = "output"
+os.makedirs(OUT, exist_ok=True)
 DT, T_END = 0.001, 10.0                      # 1 kHz control loop, 10 s walk
 G = 9.81
 N_GEAR, ETA, KT = 100.0, 0.8, 0.10           # gear ratio, efficiency, motor torque const [Nm/A]
@@ -25,7 +15,7 @@ TAU_MAX = 100.0                              # joint torque limit (Table 3.7)
 TAU_MOTOR_BW = 200.0                         # torque (current) loop bandwidth [rad/s]
 ZETA_SEED = 1
 
-# ---------------- plant parameters (from Table 3.6, Section 3.4.3) ----------------
+# plant parameters 
 # Joint index: 0 = hip, 1 = knee.  Inertia includes reflected motor inertia (N^2 * Jm).
 J = np.array([4.5, 1.8])                     # kg m^2
 B = np.array([2.0, 1.5])                     # viscous friction  [Nm s/rad]
@@ -34,12 +24,10 @@ MR_EXO = np.array([2.19, 0.63])              # sum(m_i r_i) exoskeleton only [kg
 
 
 def gravity(q, mr):
-    """Gravity torque on [hip, knee] (rad). Knee uses the absolute shank angle q1-q2."""
     return np.array([-G * mr[0] * np.sin(q[0]), G * mr[1] * np.sin(q[0] - q[1])])
 
 
 def reference(t, phase=0.0):
-    """Walking reference [hip, knee] and its derivatives (rad), stride time 2 s."""
     w = 2 * np.pi / 2.0
     d2r = np.pi / 180
     h0, ha = 15 * d2r, 20 * d2r              # hip  -5..35 deg
@@ -51,7 +39,7 @@ def reference(t, phase=0.0):
     return q, dq, ddq
 
 
-# ---------------- controllers ----------------
+# controllers 
 class JointPID:
     """Position PID with filtered derivative, anti-windup (clamping) and torque limit."""
     def __init__(self, kp, ki, kd, tau_d=0.02, use_i=True, use_d=True):
@@ -83,15 +71,10 @@ class JointPID:
 KP, KI, KD = np.array([1000.0, 400.0]), np.array([300.0, 120.0]), np.array([135.0, 54.0])
 
 
-# ---------------- simulation ----------------
+#  simulation 
 def simulate(ctrl, phase=0.0, ff_gravity=False, kappa=None, disturbance=True,
              aan=None, seed=ZETA_SEED, noise_deg=0.3):
-    """Simulate one leg. Returns dict of time series.
-    ctrl      : JointPID or None (when aan is used)
-    ff_gravity: add model-based gravity feed-forward (with a 10 % model error)
-    kappa     : user ability (0..1): fraction of the required torque the user supplies
-    aan       : dict(delta, kp, kd) -> assist-as-needed virtual tunnel instead of PID
-    """
+  
     rng = np.random.default_rng(seed)
     n = int(T_END / DT) + 1
     t = np.arange(n) * DT
@@ -107,15 +90,11 @@ def simulate(ctrl, phase=0.0, ff_gravity=False, kappa=None, disturbance=True,
         tk = t[k]
         q_r, dq_r, ddq_r = reference(tk, phase)
         q_meas = q + rng.normal(0, np.deg2rad(noise_deg), 2)       # encoder noise
-
-        # ---- user (human) torque ----
         tau_user = np.zeros(2)
         if kappa is not None:
             tau_nom = J * ddq_r + B * dq_r - gravity(q_r, MR_TOTAL)       # torque needed to follow ref
             tau_exo_w = -gravity(q_r, MR_EXO)                             # exo own-weight compensation
             tau_user = kappa * (tau_nom - tau_exo_w) + np.array([30.0, 12.0]) * (q_r - q)
-
-        # ---- exoskeleton command ----
         if aan is None:
             tau_cmd = ctrl.update(q_r, dq_r, q_meas)
             if ff_gravity:
@@ -129,10 +108,10 @@ def simulate(ctrl, phase=0.0, ff_gravity=False, kappa=None, disturbance=True,
                       - gravity(q_r, MR_EXO)                             # support own weight only
         tau_cmd = np.clip(tau_cmd, -TAU_MAX, TAU_MAX)
 
-        # ---- inner torque (current) loop: first-order lag ----
+        # inner torque (current) loop: first-order lag 
         tau_act += DT * TAU_MOTOR_BW * (tau_cmd - tau_act)
 
-        # ---- disturbance: constant bias + short push at t = 6 s (crutch / stumble) ----
+        #  disturbance: constant bias + short push at t = 6 s (crutch / stumble) 
         tau_d = np.zeros(2)
         if disturbance:
             tau_d = np.array([8.0, 4.0]) + (np.array([20.0, 10.0]) if 6.0 <= tk < 6.3 else 0.0)
@@ -152,7 +131,7 @@ def rmse(x): return float(np.sqrt(np.mean(np.square(x))))
 def torque_to_current(tau): return tau / (N_GEAR * ETA * KT)          # motor current [A]
 
 
-# ---------------- figures ----------------
+#  figures 
 NAMES = ["Hip", "Knee"]
 C = {"ref": "#1f3a68", "act": "#d1495b", "err": "#2e8b57"}
 
